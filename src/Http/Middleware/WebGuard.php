@@ -11,9 +11,12 @@ use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\IpUtils;
 
-use Closure;
+
 use Exception;
+use Closure;
+
 use NewGeode\WebGuard\Support\NGStore;
+use NewGeode\WebGuard\Models\WebGuardToken;
 
 class WebGuard
 {
@@ -48,13 +51,15 @@ class WebGuard
         // 5. IP Restriction Check
         if(config('webguard.ip_restriction.enabled') == true){
 
-            // Check if the IP is in the allowlist
-            if($this->ipMatchList($ip, config('webguard.ip_restriction.ip_allowlist', []))){
-                return $this->sanitizeAndContinue($request, $next);
+            // Check blocklist first
+            $blocklist = config('webguard.ip_restriction.ip_blocklist', []);
+            if($this->ipMatchList($ip, $blocklist)){
+                return $this->renderPages('user-banned', 403, ['status' => 403]);
             }
-            
-            // Check if the IP is in the blocklist or banned
-            if($this->ipMatchList($ip, config('webguard.ip_restriction.ip_blocklist', [])) || $this->store->isBanned($ip)){
+
+            // Check allowlist if configured
+            $allowlist = config('webguard.ip_restriction.ip_allowlist', []);
+            if(count($allowlist) > 0 && !$this->ipMatchList($ip, $allowlist)){
                 return $this->renderPages('user-banned', 403, ['status' => 403]);
             }
         }
@@ -69,24 +74,24 @@ class WebGuard
             return $this->renderPages('access-denied', 403, ['status' => 403]);
         }
 
-        // 7. Track global traffic and detect spikes for Panic Shield
+        // 7. Basic bot detection: Check for suspicious traffic patterns
+        if(config('webguard.bot_protection.enabled') == true){
+            if(!$this->looksLikeRealBrowser($request)){
+                return $this->renderPages('suspicious-traffic', 403, ['status' => 403]);
+            }
+        }
+
+        // 8. Track global traffic and detect spikes for Panic Shield
         $this->trackGlobalTrafficAndDetectSpike();
 
         $user = $request->user();
 
-        // 8. Panic Shield Mode: If active, apply additional checks for unauthenticated users
-        if($this->store->isPanicActive() && !$user && !$this->hasValidTrustCookie($request)){
+        // 9. Panic Shield Mode: If active, apply additional checks for unauthenticated users
+        if($this->store->isPanicActive() && !$user && !$this->hasValidToken($request)){
             if(config('webguard.panic_shield.js_challenge.enabled') == true){
                 if($request->isMethod('GET') && !$request->expectsJson()){
                     return $this->serveJsChallenge($request);
                 }
-            }
-        }
-
-        // 9. Basic bot detection: Check for suspicious traffic patterns
-        if(config('webguard.bot_protection.enabled') == true){
-            if(!$this->looksLikeRealBrowser($request)){
-                return $this->renderPages('suspicious-traffic', 403, ['status' => 403]);
             }
         }
 
@@ -117,18 +122,28 @@ class WebGuard
     // Apply trusted proxies configuration to the request
     protected function applyTrustedProxies(Request $request): void {
 
-        if(config('webguard.trusted_proxies.enabled') == true){
-            $proxies = config('webguard.trusted_proxies.proxies');
-            if($proxies){
-                Request::setTrustedProxies(
-                    $proxies === '*' ? [$request->server->get('REMOTE_ADDR')] : (array) $proxies,
-                    Request::HEADER_X_FORWARDED_FOR |
-                    Request::HEADER_X_FORWARDED_HOST |
-                    Request::HEADER_X_FORWARDED_PORT |
-                    Request::HEADER_X_FORWARDED_PROTO
-                );
-            }
-        }
+        if(!config('webguard.trusted_proxies.enabled', false)){ return; }
+
+        $proxies = config('webguard.trusted_proxies.proxies', []);
+
+        if($proxies === '*'){
+            $proxies = [
+                '0.0.0.0/0',
+                '::/0',
+            ];
+        }elseif(is_string($proxies)){
+            $proxies = array_filter(array_map('trim', explode(',', $proxies)));
+        }else{ $proxies = (array) $proxies; }
+
+        if($proxies === []){ return; }
+
+        Request::setTrustedProxies(
+            $proxies,
+            Request::HEADER_X_FORWARDED_FOR
+                | Request::HEADER_X_FORWARDED_PROTO
+                | Request::HEADER_X_FORWARDED_HOST
+                | Request::HEADER_X_FORWARDED_PORT
+        );
     }
 
     // Check if the current request matches any of the excluded route patterns
@@ -176,25 +191,44 @@ class WebGuard
 
         if($currentRpm > $threshold && ! $this->store->isPanicActive()){
             $this->store->activatePanic(config('webguard.panic_shield.duration_minutes', 10));
-            Log::channel(config('webguard.log_channel', 'webguard'))->alert("Panic Shield activated! Global RPM reached {$currentRpm}.");
+            Log::channel(config('webguard.log_config.channel', 'webguard'))->alert("Panic Shield activated! Global RPM reached {$currentRpm}.");
         }
     }
 
     // Check if the request has a valid trust cookie set by the JS challenge
-    protected function hasValidTrustCookie(Request $request): bool {
+    protected function hasValidToken(Request $request): bool {
 
-        $cookie = $request->cookie('webguard_verified');
         $expected = hash_hmac('sha256', $request->ip().'|'.$request->userAgent(), config('app.key'));
 
-        return is_string($cookie) && hash_equals($expected, $cookie);
+        $token = WebGuardToken::getToken($expected);
+        if(isset($token)){
+
+            if(now()->timestamp > strtotime($token->expires_at)){
+                return false;
+            }
+
+            return is_string($token->token) && hash_equals($expected, $token->token);
+        }
+
+        return false;
     }
 
     // Basic heuristic to determine if the request looks like it comes from a real browser
     protected function looksLikeRealBrowser(Request $request): bool {
 
-        $ua = (string) $request->userAgent();
-        if($ua === '' || Str::contains($ua, config('webguard.bot_protection.blocked_agents', []))){
+        $ua = trim((string) $request->userAgent());
+        if($ua === '' && config('webguard.bot_protection.block_empty_user_agent', true)){
             return false;
+        }
+
+        $blockedAgents = config('webguard.bot_protection.blocked_agents', []);
+
+        $normalizedUa = strtolower($ua);
+
+        foreach($blockedAgents as $blockedAgent){
+            if($blockedAgent !== '' && str_contains($normalizedUa, strtolower((string)$blockedAgent))){
+                return false;
+            }
         }
 
         return $request->hasHeader('Accept') && $request->hasHeader('Accept-Language');
@@ -202,12 +236,7 @@ class WebGuard
 
     // Serve a simple JavaScript challenge page to verify the client is a real browser
     protected function serveJsChallenge(Request $request){
-    
-        return $this->renderPages('verify-connection', 202, [
-            'status' => 202,
-            'duration' => config('webguard.panic_shield.js_challenge.duration_seconds', 30),
-            'token' => hash_hmac('sha256', $request->ip().'|'.$request->userAgent(), config('app.key')),
-        ]);
+        return $this->renderPages('verify-connection', 202, ['status' => 202]);
     }
 
     // Enforce rate limiting based on user ID for authenticated users or IP for guests
@@ -282,7 +311,7 @@ class WebGuard
     // Log security events for monitoring and auditing
     protected function logEvent(Request $request, string $reason, string $message): void {
 
-        Log::channel(config('webguard.log_channel', 'webguard'))->warning($message, [
+        Log::channel(config('webguard.log_config.channel', 'webguard'))->warning($message, [
             'reason' => $reason,
             'ip' => $request->ip(),
             'method' => $request->method(),

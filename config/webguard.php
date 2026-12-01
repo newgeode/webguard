@@ -2,27 +2,52 @@
 
 return [
 
-    'enabled' => env('WG_ENABLED', false),
+    'enabled' => env('WG_ENABLED', true),
 
     /*
      * Use 'redis' or 'memcached' for multi-server/high-traffic setups.
      * Defaults to 'file' so it works out-of-the-box on without DB load.
+     * Other options: 'file', 'database', 'redis', 'memcached'
      */
     'cache_store' => env('WG_CACHE_STORE', 'file'),
 
 
     /*
-     * Logging
-     * Configure logging for WebGuard events.
+     * Log Configuration
+     * Define the log channel configuration for WebGuard.
      */
-    'log_channel' => env('WG_LOG_CHANNEL', 'webguard'),
+    'log_config' => [
 
+        /*
+         * Log channel name.
+         * This is the name of the log channel that will be used for WebGuard logs.
+         */
+        'channel' => env('WG_LOG_CHANNEL', 'webguard'),
 
-    /*
-     * Log Retention
-     * Number of days to retain WebGuard logs before automatic deletion.
-     */
-    'log_retention_days' => env('WG_LOG_DAYS', 14),
+        /*
+         * Log channel driver.
+         * Options: 'single', 'daily', 'slack', 'syslog', 'errorlog', etc.
+         */
+        'driver' => 'daily',
+
+        /*
+         * Log file path.
+         * This is where the WebGuard log file will be stored.
+         */
+        'path' => storage_path('logs/webguard.log'),
+
+        /*
+         * Log level.
+         * Options: 'debug', 'info', 'notice', 'warning', 'error', 'critical', 'alert', 'emergency'
+         */
+        'level' => 'debug',
+
+        /*
+         * Number of days to retain log files.
+         * Older log files will be automatically deleted after this period.
+         */
+        'retention_days' => 30,
+    ],
 
 
     /*
@@ -34,6 +59,7 @@ return [
         'api/*',
         'webhooks/*',
         'livewire/*',
+        'ng-webguard-verify-site-connection',
     ],
 
     /*
@@ -45,6 +71,7 @@ return [
 
         /*
          * List of trusted proxy IP addresses or CIDR ranges.
+         * Example: ['192.168.1.1', '10.0.0.0/8']
          */
         'proxies' => '*',
     ],
@@ -90,8 +117,11 @@ return [
      */
     'trap_routes' => [
 
-        'enabled' => false,
+        'enabled' => true,
 
+        /*
+         * Duration of the ban in minutes for routes that match the trap patterns.
+         */
         'ban_minutes' => 1440, // 24 hours
 
         /*
@@ -138,13 +168,16 @@ return [
         /*
          * Duration of the ban in minutes for guests who exceed the rate limit.
          */
-        'ban_minutes' => 10,
+        'ban_minutes' => 5,
     ],
 
 
     /*
      * Panic Shield
      * Automatically triggers stricter rate limits and JS challenges during traffic spikes.
+     * Google reCAPTCHA v2 is required for the JS challenge to work.
+     * You can obtain a public and secret key from Google reCAPTCHA.
+     * Make sure to configure the public and secret keys in the 'gcaptcha' section below
      */
     'panic_shield' => [
 
@@ -179,11 +212,42 @@ return [
             'enabled' => true,
 
             /*
+             * Google reCAPTCHA v2 configuration.
+             * You need to obtain a public and secret key from Google reCAPTCHA.
+             */
+            'gcaptcha' => [
+
+                /*
+                 * You need to obtain a public and secret key from Google reCAPTCHA.
+                 */
+                'public_key' => '',
+
+                /*
+                 * You need to obtain a public and secret key from Google reCAPTCHA.
+                 */
+                'secret_key' => '',
+
+                /*
+                 * Optional: Specify the expected hostname for reCAPTCHA verification.
+                 * This adds an extra layer of security by ensuring that the reCAPTCHA response is coming from your domain.
+                 * If you leave this empty, the hostname check will be skipped.
+                 * example: 'example.com' or 'subdomain.example.com'
+                 */
+                'hostname' => '',
+            ],
+
+            /*
              * Duration of the JavaScript challenge in seconds.
              * Guests must complete the challenge within this time frame to continue accessing the site.
              * Default 10 seconds for JS challenge
              */
             'duration_seconds' => 10,
+
+            /*
+             * Token expiration in minutes.
+             * The token generated after completing the JS challenge will expire after this duration.
+             */
+            'token_expiration_minutes' => 30, // Token expires after 30 minutes
         ],
     ],
 
@@ -194,7 +258,7 @@ return [
      */
     'bot_protection' => [
 
-        'enabled' => false,
+        'enabled' => true,
 
         /*
          * Block requests with empty User-Agent headers.
@@ -213,22 +277,28 @@ return [
             'libwww-perl',
             'wget',
         ],
-
-        /*
-         * Honeypot field for form protection.
-         * 
-         * This field is used to detect and block automated form submissions.
-         * You can customize the field name to something unique for your application.
-         * Make sure to add this field to your forms and hide it with CSS or JavaScript.
-         * Bots will typically fill out all fields, including hidden ones, which will trigger the honeypot protection.
-         * If a bot fills out this field, it will be considered a bot and will be blocked from submitting the form.
-         * You can also use this field to log bot activity for further analysis.
-         * Note: This field should not be used for any legitimate user input, as it is intended solely for bot detection.
-         * If you need to collect user input, use a separate field with a different name that is not part of the honeypot protection.
-         */
-        'honeypot_field' => 'webguard_field',
     ],
 
+    /*
+     * Honeypot Protection
+     * Protects against automated form submissions.
+     */
+    'honeypot' => [
+
+        'enabled' => false,
+
+        /*
+         * The name of the honeypot field.
+         * This field will be hidden from users but visible to bots and scrapers.
+         */
+        'field' => 'webguard_field',
+
+        /*
+         * Duration to ban IP addresses for honeypot violations.
+         * This helps to prevent repeated automated submissions.
+         */
+        'ban_minutes' => 30,
+    ],
 
     /*
      * Input Sanitization

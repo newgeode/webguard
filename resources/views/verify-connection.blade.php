@@ -269,12 +269,50 @@
             color: #a8b8cc
         }
 
-        @media(max-width:480px) {
+        .wg-verify-form {
+            margin-top: 22px;
+        }
+
+        .g_recaptcha {
+            display: flex;
+            justify-content: center;
+        }
+
+        .form-button {
+            margin-top: 22px;
+            padding: 11px 19px;
+            border: 1px solid rgba(75, 185, 232, .45);
+            border-radius: 9px;
+            background: rgba(75, 185, 232, .09);
+            color: var(--accent);
+            font: 600 12px 'DM Sans',sans-serif;
+            cursor: pointer;
+            transition: background .2s
+        }
+
+        .form-button:hover {
+            background: rgba(75, 185, 232, .17)
+        }
+
+        .form-error {
+            margin-top: 5px;
+            display: block;
+            font-size: 12px;
+            color: #d9534f;
+            font-weight: bold;
+        }
+
+        .d-block { display: block !important; }
+        .d-none { display: none !important; }
+
+        @media(max-width:480px){
             .http-status {
                 margin-top: 15px
             }
         }
     </style>
+    <script src='https://www.google.com/recaptcha/api.js'></script>
+    <script src="https://code.jquery.com/jquery-4.1.0.min.js" integrity="sha256-hjRvPkFLO1JGZFMXGrzdpG6TlsHDyjp4PQeqLWRcMzk=" crossorigin="anonymous"></script>
 </head>
 
 <body>
@@ -282,84 +320,153 @@
         <section class="verify-card" aria-labelledby="page-title">
             <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
             <div class="eyebrow"><span class="live-dot" id="status-dot"></span><span id="status-label">SECURE CONNECTION CHECK</span></div>
-            <div class="http-status" role="status">HTTP STATUS <strong>{{$status}}</strong></div>
+            <div class="http-status" role="status">HTTP STATUS <strong>202</strong></div>
             <h1 id="page-title">Verifying Connection</h1>
-            <div class="timer-wrap" role="timer" aria-live="off" aria-label="Time remaining">
-                <svg class="timer-ring" viewBox="0 0 180 180" aria-hidden="true">
-                    <circle class="ring-track" cx="90" cy="90" r="78"></circle>
-                    <circle class="ring-progress" id="ring-progress" cx="90" cy="90" r="78"></circle>
-                </svg>
-                <div class="timer-center">
-                    <span class="timer-number" id="countdown">00:00</span>
+
+            <form class="wg-verify-form" id="wgVerifyForm" action="{{route('ng-webguard-vsc')}}" method="POST" autocomplete="off">
+                @csrf
+                <div class="g_recaptcha">
+                    <div class="g-recaptcha" data-sitekey="{{config('webguard.panic_shield.js_challenge.gcaptcha.public_key', '')}}"></div>
                 </div>
+                <div>
+                    <span class="form-error g-recaptcha-response-error"></span>
+                </div>
+                <div>
+                    <button class="form-button" type="submit">Verify Connection</button>
+                </div>
+            </form>
+
+            <div class="countdown-section d-none">
+                <div class="timer-wrap" role="timer" aria-live="off" aria-label="Time remaining">
+                    <svg class="timer-ring" viewBox="0 0 180 180" aria-hidden="true">
+                        <circle class="ring-track" cx="90" cy="90" r="78"></circle>
+                        <circle class="ring-progress" id="ring-progress" cx="90" cy="90" r="78"></circle>
+                    </svg>
+                    <div class="timer-center">
+                        <span class="timer-number" id="countdown">00:00</span>
+                    </div>
+                </div>
+                <div class="progress-meta">
+                    <span>Connection check</span><strong id="progress-percent">0%</strong>
+                </div>
+                <div class="progress-track" aria-hidden="true">
+                    <div class="progress-fill" id="progress-fill"></div>
+                </div>
+                <p class="footnote">Please wait a moment while we redirect you.</p>
             </div>
-            <div class="progress-meta">
-                <span>Connection check</span><strong id="progress-percent">0%</strong>
-            </div>
-            <div class="progress-track" aria-hidden="true">
-                <div class="progress-fill" id="progress-fill"></div>
-            </div>
-            <p class="footnote">Please wait a moment while we redirect you.</p>
         </section>
     </main>
     <script>
-        (()=> {
+        const circumference = 2 * Math.PI * 78;
 
-            const duration = '{{$duration}}'; // sec
+        const $number = $("#countdown");
+        const $ring = $("#ring-progress");
+        const $fill = $("#progress-fill");
+        const $percent = $("#progress-percent");
+        const $title = $("#page-title");
+        const $label = $("#status-label");
+        const $card = $(".verify-card");
 
+        $ring.css("stroke-dasharray", circumference);
+
+        function render(left, duration){
+            const elapsed = Math.max(0, Math.min(duration, duration - left));
+            const progress = elapsed / duration;
+
+            const whole = Math.max(0, Math.ceil(left));
+
+            const days = Math.floor(whole / 86400);
+            const hours = Math.floor((whole % 86400) / 3600);
+            const mins = Math.floor((whole % 3600) / 60);
+            const secs = whole % 60;
+
+            let display;
+
+            if(days > 0){
+                display = days + ":" + String(hours).padStart(2, "0") + ":" + String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+            } else if (duration >= 3600) {
+                display =
+                    String(hours).padStart(2, "0") + ":" +
+                    String(mins).padStart(2, "0") + ":" +
+                    String(secs).padStart(2, "0");
+            }else{
+                display = String(Math.floor(whole / 60)).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+            }
+
+            $number.text(display);
+            $number.toggleClass("compact", display.length > 5);
+            $ring.css("stroke-dashoffset", circumference * progress);
+            $fill.css("width", (progress * 100) + "%");
+            $percent.text(Math.round(progress * 100) + "%");
+        }
+
+        function complete(){
+            $card.addClass("is-complete");
+            $title.text("Connection Verified");
+            setTimeout(function(){ window.location.reload(); }, 1000);
+        }
+
+        function run(duration){
             let started = Date.now();
+            const left = Math.max(0, duration - (Date.now() - started) / 1000);
+            render(left, duration);
+            if(left <= 0){ complete(); return; }
+            const timer = window.setInterval(function(){
+                const remaining = Math.max(0, duration - (Date.now() - started) / 1000);
+                render(remaining, duration);
+                if(remaining <= 0){
+                    window.clearInterval(timer);
+                    complete();
+                }
+            }, 100);
+        }
 
-            const circumference = 2*Math.PI*78;
-            const number = document.getElementById("countdown");
-            const ring = document.getElementById("ring-progress");
-            const fill = document.getElementById("progress-fill");
-            const percent = document.getElementById("progress-percent");
-            const title = document.getElementById("page-title");
-            const label = document.getElementById("status-label");
-            const card = document.querySelector(".verify-card");
-            ring.style.strokeDasharray = String(circumference);
+        function ResetGCaptcha(){
+            if($('.g-recaptcha').length > 0){ grecaptcha.reset(); }
+        }
 
-            function render(left){
-                const elapsed = Math.max(0,Math.min(duration,duration-left));
-                const progress = elapsed/duration;
-                const whole = Math.max(0,Math.ceil(left));
-                const days = Math.floor(whole/86400);
-                const hours = Math.floor((whole%86400)/3600);
-                const mins = Math.floor((whole%3600)/60);
-                const secs = whole%60;
-                let display;
-                if(days > 0) display=days+":"+String(hours).padStart(2,"0")+":"+String(mins).padStart(2,"0")+":"+String(secs).padStart(2,"0");
-                else if(duration >= 3600) display=String(hours).padStart(2,"0")+":"+String(mins).padStart(2,"0")+":"+String(secs).padStart(2,"0");
-                else display = String(Math.floor(whole/60)).padStart(2,"0")+":"+String(secs).padStart(2,"0");
-                number.textContent = display;
-                number.classList.toggle("compact",display.length > 5);
-                ring.style.strokeDashoffset = String(circumference*progress);
-                fill.style.width = (progress * 100)+"%";
-                percent.textContent = Math.round(progress * 100)+"%";
-            }
+        function resetError(){ $('#wgVerifyForm .form-error').text(''); }
 
-            function complete(){
-                card.classList.add("is-complete");
-                title.textContent = "Connection Verified";
-                setTimeout(() => {
-                    document.cookie = "webguard_verified={{$token}}; path=/; max-age=3600; SameSite=Lax";
-                    window.location.reload();
-                }, 1000);
-            }
+        function resetForm(){
+            $('.wg-verify-form').removeClass('d-none');
+            $('.countdown-section').addClass('d-none');
 
-            function run(){
-                const left = Math.max(0,duration-(Date.now()-started)/1000);
-                render(left);
-                if(left <= 0){ complete(); return; }
-                const timer = window.setInterval(()=>{
-                    const remaining = Math.max(0,duration-(Date.now()-started)/1000);
-                    render(remaining);
-                    if(remaining <= 0){ window.clearInterval(timer); complete(); }
-                },100);
-            }
+            $('#wgVerifyForm')[0].reset();
+            ResetGCaptcha();
+            resetError();
+        }
 
-            run();
-        })();
+        $('#wgVerifyForm').submit(function(event){
+            resetError();
+            event.preventDefault();
+            let formData = new FormData(this);
+            $.ajax({
+                type:"POST",
+                url: $(this).attr('action'),
+                data: formData,
+                contentType: false,
+                processData: false,
+                success: function(res){
+                    if(res.status == true){
+                        ResetGCaptcha();
+                        $('.wg-verify-form').addClass('d-none');
+                        $('.countdown-section').removeClass('d-none');
+                        run(res.duration);
+                    }else{ window.location.reload(); }
+                },error: function(res){
+                    ResetGCaptcha();
+                    switch(res.status){
+                        case 419: alert('Please refresh the page and try again!'); break;
+                        case 422:
+                            $.each(res.responseJSON.errors, function(k, v){
+                                $('.'+k+'-error').text(v[0]);
+                            });
+                        break;
+                        default: alert(res.responseJSON.message);
+                    }
+                }
+            });
+        });
     </script>
 </body>
 
