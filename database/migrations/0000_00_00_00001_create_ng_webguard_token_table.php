@@ -13,11 +13,9 @@ return new class extends Migration
 
         Schema::create('ng_webguard_token', function (Blueprint $table){
             $table->id();
-
             $table->string('token');
-            $table->timestamp('expires_at');
+            $table->timestamp('expires_at')->index();
             $table->longText('metadata')->nullable();
-            
             $table->timestamps();
 
             $table->index(['token', 'expires_at']);

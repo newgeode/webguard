@@ -6,7 +6,7 @@ WebGuard supplements Laravel's security features; it does not replace authentica
 
 ## Requirements
 
-- PHP 8.1+
+- PHP 8.2+
 - Laravel 10, 11, 12, or 13
 - Database support for the package's verification-token migration
 - Google reCAPTCHA v2 keys if the Panic Shield challenge is enabled
@@ -32,6 +32,8 @@ This publishes `config/webguard.php`. Run the application's migrations to create
 ```bash
 php artisan migrate
 ```
+
+The migration adds an `expires_at` index for pruning and a composite `(token, expires_at)` index for verification-token lookups.
 
 ## Registering the middleware
 
@@ -59,18 +61,19 @@ $middleware->append(WebGuard::class);
 
 For Laravel 10, add the middleware to the global `$middleware` array in `app/Http/Kernel.php`.
 
-Use either global registration or route-specific registration, not both for the same requests. If you rely on user-specific rate limits or exemptions, ensure WebGuard runs after session and authentication middleware; global middleware can run before those have resolved the current user.
+Use either global registration or route-specific registration, not both for the same requests. If you rely on user-specific rate limits, ensure WebGuard runs after session and authentication middleware; global middleware can run before those have resolved the current user.
 
 ## Configuration
 
-Edit the published `config/webguard.php`. WebGuard itself is enabled by default, but its main protections (IP restriction, traps, rate limiting, Panic Shield, bot protection, honeypot, and sanitization) are disabled by default.
+Edit the published `config/webguard.php`. WebGuard is disabled by default, as are IP restrictions, trap routes, rate limiting, Panic Shield, bot protection, honeypot protection, and sanitization. Enable the master switch and each feature you intend to use.
 
 Relevant configuration sections:
 
 | Key | Purpose | Package default |
 |---|---|---|
-| `enabled` | Master middleware switch | `true` |
-| `cache_store` | Cache store for counters and bans | `file` |
+| `enabled` | Master middleware switch | `false` |
+| `cache_config.default` | Cache store for counters and bans | `webguard` |
+| `cache_config.webguard` | Built-in file-cache store settings | `file`, under `storage/framework/cache/webguard` |
 | `log_config` | Security log channel settings | `webguard`, daily |
 | `except` | Paths that skip WebGuard checks | `up`, `api/*`, `webhooks/*`, `livewire/*`, verification endpoint |
 | `trusted_proxies.enabled` | Whether to configure trusted proxies | `false` |
@@ -83,16 +86,15 @@ Relevant configuration sections:
 | `honeypot.enabled` | Enable hidden-field detection | `false` |
 | `sanitize.enabled` | Modify incoming string values | `false` |
 
-Most environment settings are read when configuration is loaded:
+The following environment settings are read by the default configuration:
 
 ```env
 WG_ENABLED=true
-WG_CACHE_STORE=redis
-WG_LOG_CHANNEL=webguard
 WG_FORCE_HTTPS=false
+WG_LOG_CHANNEL=webguard
 ```
 
-There is no `WG_LOG_DAYS` setting in the current package configuration. Set `log_config.retention_days` in `config/webguard.php`.
+There is no `WG_CACHE_STORE` setting: select the cache store with `WG_DEFAULT_CACHE` or `cache_config.default`. `WG_LOG_CHANNEL` is supported and sets `log_config.channel`. Set `log_config.retention_days` to change log retention.
 
 ## Security features
 
@@ -163,7 +165,7 @@ Configure per-minute thresholds and whether to temporarily ban guests that excee
     'guest_per_minute' => 60,
     'auth_per_minute' => 300,
     'ban_guest_on_exceed' => true,
-    'ban_minutes' => 10,
+    'ban_minutes' => 5,
 ],
 ```
 
@@ -194,7 +196,7 @@ Panic Shield tracks global requests per minute and can apply a stricter guest li
 
 Register keys for reCAPTCHA v2 and set the expected hostname for production. The hostname check is skipped when `hostname` is empty. The challenge page asks the visitor to complete reCAPTCHA, waits for the configured countdown, then reloads the page. A successful verification creates a database token tied to the visitor's IP and user agent; it does **not** create a browser cookie.
 
-The `spike_multiplier` option shown in some older configuration examples is not used by the current middleware. The current implementation activates Panic Shield when the RPM counter exceeds `spike_rpm_threshold`.
+The `spike_multiplier` option shown in some older configuration examples is not used by the current middleware. Panic Shield activates when the RPM counter reaches or exceeds `spike_rpm_threshold`. Its stricter guest rate limit is enforced only when `rate_limit.enabled` is also true.
 
 ### Bot heuristics
 
@@ -222,7 +224,7 @@ Enable a hidden form field to identify some automated submissions:
 'honeypot' => [
     'enabled' => true,
     'field' => 'webguard_field',
-    'ban_minutes' => 10,
+    'ban_minutes' => 30,
 ],
 ```
 
@@ -286,7 +288,7 @@ WebGuard registers a log channel if the configured channel name does not already
 'log_config' => [
     'channel' => env('WG_LOG_CHANNEL', 'webguard'),
     'driver' => 'daily',
-    'path' => storage_path('logs/webguard.log'),
+    'path' => storage_path('logs/webguard/webguard.log'),
     'level' => 'debug',
     'retention_days' => 30,
 ],
@@ -296,28 +298,46 @@ The provider maps `retention_days` to Laravel's daily channel `days` option when
 
 Security events include trap-route hits, guest rate-limit bans, honeypot detections, and Panic Shield activation. Check that the selected channel and log path are valid and writable.
 
+## Pruning expired verification tokens
+
+The package registers the `webguard:prune-tokens` Artisan command to delete expired verification tokens. Run it manually:
+
+```bash
+php artisan webguard:prune-tokens
+```
+
+To run it automatically, schedule it daily using Laravel's scheduler:
+
+```php
+use Illuminate\Support\Facades\Schedule;
+
+Schedule::command('webguard:prune-tokens')->daily();
+```
+
+Place this in `routes/console.php` on Laravel 11 and later, or add the command to the `schedule` method in `app/Console/Kernel.php` on Laravel 10. Configure Laravel's scheduler cron entry on the server for scheduled tasks to run.
+
 ## Cache and operational notes
 
-WebGuard stores counters, bans, and Panic Shield state in the configured Laravel cache store. For multiple application servers, use a shared backend such as Redis and configure `WG_CACHE_STORE` accordingly. A local file cache is not shared across servers.
+WebGuard stores counters, bans, and Panic Shield state in the configured Laravel cache store. The package default is a dedicated `webguard` file store under `storage/framework/cache/webguard`. For multiple application servers, use a shared Laravel cache backend such as Redis and set `cache_config.default` to the name of that store.
+
+When using a named shared store, make sure it already exists in `config/cache.php`, or add it under `cache_config` using the same configuration structure. The service provider copies the selected package cache configuration into Laravel's cache configuration only when that store is not already defined.
 
 Current implementation caveats to review before relying on these protections under production traffic:
 
-- Counter initialization currently stores `0` while reporting the first hit as `1`, causing counter values to be off by one.
 - Rate-limit counters use a fixed TTL from the first request, not a rolling window.
+- Rate-limit and RPM counter creation uses separate cache `has` and `put` operations. Concurrent first requests can overwrite each other's initial count, undercounting traffic.
 - The middleware's `'*'` trusted-proxy setting trusts all IP addresses; use explicit proxy ranges instead.
-- Expired verification tokens are deleted during token lookups. For high-volume use, move pruning to a scheduled job and index `expires_at`.
+- Expired verification tokens are not deleted during lookups; run or schedule `webguard:prune-tokens`. The migration includes a standalone `expires_at` index for pruning and a `(token, expires_at)` index for token lookups.
 - User-specific behavior depends on WebGuard running after session/authentication middleware.
+- The package config's default `WG_LOG_PATH` is already an absolute `storage_path()`. The service provider passes it through `storage_path()` again when registering the channel, which can produce an invalid nested path. Setting `WG_LOG_PATH` to a relative path (for example, `logs/webguard/webguard.log`) avoids the double-prefix until the package code is corrected.
 
 ## Testing
 
-The package includes PHPUnit and Orchestra Testbench development dependencies. From the package directory, install them and run the test suite:
+The package does not currently declare a PHPUnit test script or test dependencies in `composer.json`. Run package behavior checks through the host Laravel application's test suite, or add an appropriate Testbench and PHPUnit setup before publishing the package.
 
 ```bash
-composer install
-composer test
+php artisan test
 ```
-
-The current package tests include a cache-counter test. Add coverage for middleware decisions, the CAPTCHA rule, token expiry, and route behavior before relying on those features in production.
 
 ## Troubleshooting
 

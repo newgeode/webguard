@@ -311,7 +311,9 @@
             }
         }
     </style>
+    @if(config('webguard.panic_shield.js_challenge.gcaptcha.enabled') == true)
     <script src='https://www.google.com/recaptcha/api.js'></script>
+    @endif
     <script src="https://code.jquery.com/jquery-4.1.0.min.js" integrity="sha256-hjRvPkFLO1JGZFMXGrzdpG6TlsHDyjp4PQeqLWRcMzk=" crossorigin="anonymous"></script>
 </head>
 
@@ -325,12 +327,15 @@
 
             <form class="wg-verify-form" id="wgVerifyForm" action="{{route('ng-webguard-vsc')}}" method="POST" autocomplete="off">
                 @csrf
+                <input type="hidden" name="challenge_id" value="{{$challenge_id}}">
+                @if(config('webguard.panic_shield.js_challenge.gcaptcha.enabled') == true)
                 <div class="g_recaptcha">
                     <div class="g-recaptcha" data-sitekey="{{config('webguard.panic_shield.js_challenge.gcaptcha.public_key', '')}}"></div>
                 </div>
                 <div>
                     <span class="form-error g-recaptcha-response-error"></span>
                 </div>
+                @endif
                 <div>
                     <button class="form-button" type="submit">Verify Connection</button>
                 </div>
@@ -401,9 +406,55 @@
         }
 
         function complete(){
+
             $card.addClass("is-complete");
-            $title.text("Connection Verified");
-            setTimeout(function(){ window.location.reload(); }, 1000);
+            $title.text("Verifying Connection...");
+
+            const form = document.getElementById('wgVerifyForm');
+            const formData = new FormData(form);
+
+            $.ajax({
+                type: "POST",
+                url: form.action,
+                data: formData,
+                contentType: false,
+                processData: false,
+
+                success: function(res){
+
+                    if(res.status === true){
+
+                        $title.text("Connection Verified");
+
+                        setTimeout(function(){ window.location.reload(); }, 800);
+
+                    }else{
+                        $title.text("Verification Failed");
+                        alert(res.message || 'Verification failed.');
+                        window.location.reload();
+                    }
+                },
+
+                error: function(xhr){
+
+                    if(xhr.status === 422){
+                        $title.text("Complete Verification");
+
+                        $('.countdown-section').addClass('d-none');
+                        $('.wg-verify-form').removeClass('d-none');
+
+                        $.each(xhr.responseJSON.errors || {}, function(k, v){
+                            $('.' + k + '-error').text(v[0]);
+                        });
+
+                        return;
+                    }
+
+                    alert(xhr.responseJSON?.message || 'Unable to verify connection.');
+
+                    window.location.reload();
+                }
+            });
         }
 
         function run(duration){
@@ -436,37 +487,34 @@
             resetError();
         }
 
+        
         $('#wgVerifyForm').submit(function(event){
-            resetError();
+
             event.preventDefault();
-            let formData = new FormData(this);
-            $.ajax({
-                type:"POST",
-                url: $(this).attr('action'),
-                data: formData,
-                contentType: false,
-                processData: false,
-                success: function(res){
-                    if(res.status == true){
-                        ResetGCaptcha();
-                        $('.wg-verify-form').addClass('d-none');
-                        $('.countdown-section').removeClass('d-none');
-                        run(res.duration);
-                    }else{ window.location.reload(); }
-                },error: function(res){
-                    ResetGCaptcha();
-                    switch(res.status){
-                        case 419: alert('Please refresh the page and try again!'); break;
-                        case 422:
-                            $.each(res.responseJSON.errors, function(k, v){
-                                $('.'+k+'-error').text(v[0]);
-                            });
-                        break;
-                        default: alert(res.responseJSON.message);
-                    }
+            resetError();
+
+            // Check reCAPTCHA before starting countdown
+            if($('.g-recaptcha').length > 0){
+                if(typeof grecaptcha === 'undefined' || !grecaptcha.getResponse()){
+                    $('.g-recaptcha-response-error').text('Please complete the reCAPTCHA verification.');
+                    return;
                 }
-            });
+            }
+
+            // Hide form and start countdown
+            $('.wg-verify-form').addClass('d-none');
+            $('.countdown-section').removeClass('d-none');
+
+            const duration = @json(
+                (int) config(
+                    'webguard.panic_shield.js_challenge.duration_seconds',
+                    30
+                )
+            );
+
+            run(duration);
         });
+
     </script>
 </body>
 

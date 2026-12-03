@@ -20,11 +20,22 @@ use NewGeode\WebGuard\Models\WebGuardToken;
 
 class WebGuard
 {
-    // Dependency injection of NGStore for caching and rate limiting
+
+    /**
+     * Constructor for the WebGuard middleware.
+     *
+     * @param NGStore $store The NGStore instance for caching and rate limiting.
+     */
     public function __construct(protected NGStore $store){ }
 
 
-    // Handle an incoming request.
+    /**
+     * Handle an incoming request and apply WebGuard security checks.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @param Closure $next The next middleware in the chain.
+     * @return Response The rendered response.
+     */
     public function handle(Request $request, Closure $next): Response
     {
 
@@ -53,24 +64,21 @@ class WebGuard
 
             // Check blocklist first
             $blocklist = config('webguard.ip_restriction.ip_blocklist', []);
-            if($this->ipMatchList($ip, $blocklist)){
+            $bl_array = is_string($blocklist) ? array_map('trim', explode(',', $blocklist)) : $blocklist;
+            if($this->ipMatchList($ip, $bl_array)){
                 return $this->renderPages('user-banned', 403, ['status' => 403]);
             }
 
             // Check allowlist if configured
             $allowlist = config('webguard.ip_restriction.ip_allowlist', []);
-            if(count($allowlist) > 0 && !$this->ipMatchList($ip, $allowlist)){
+            $al_array = is_string($allowlist) ? array_map('trim', explode(',', $allowlist)) : $allowlist;
+            if(count($al_array) > 0 && !$this->ipMatchList($ip, $al_array)){
                 return $this->renderPages('user-banned', 403, ['status' => 403]);
             }
         }
 
         // 6. Check for trap routes and ban if accessed
         if($this->hitsTrapRoute($request)){
-            $banMinutes = config('webguard.trap_routes.ban_minutes', 1440);
-
-            $this->store->banIp($ip, $banMinutes);
-            $this->logEvent($request, 'trap_route_hit', "Auto-banned for {$banMinutes}m");
-
             return $this->renderPages('access-denied', 403, ['status' => 403]);
         }
 
@@ -88,10 +96,8 @@ class WebGuard
 
         // 9. Panic Shield Mode: If active, apply additional checks for unauthenticated users
         if($this->store->isPanicActive() && !$user && !$this->hasValidToken($request)){
-            if(config('webguard.panic_shield.js_challenge.enabled') == true){
-                if($request->isMethod('GET') && !$request->expectsJson()){
-                    return $this->serveJsChallenge($request);
-                }
+            if(config('webguard.panic_shield.js_challenge.enabled')){
+                return $this->serveJsChallenge($request);
             }
         }
 
@@ -119,7 +125,12 @@ class WebGuard
     }
 
 
-    // Apply trusted proxies configuration to the request
+    /**
+     * Apply trusted proxies configuration based on the package settings.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @return void
+     */
     protected function applyTrustedProxies(Request $request): void {
 
         if(!config('webguard.trusted_proxies.enabled', false)){ return; }
@@ -146,10 +157,20 @@ class WebGuard
         );
     }
 
-    // Check if the current request matches any of the excluded route patterns
+    /**
+     * Check if the request matches any excluded route patterns.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @return bool True if the request is excluded, false otherwise.
+     */
     protected function isExcludedRoute(Request $request): bool {
 
-        foreach(config('webguard.except', []) as $pattern){
+        $config = config('webguard.except', []);
+        
+        $except = is_string($config) ? array_map('trim', explode(',', $config)) : $config;
+        if(is_array($except)){ array_push($except, 'ng-webguard-verify-site-connection'); }
+       
+        foreach($except as $pattern){
             if($request->is($pattern)){
                 return true;
             }
@@ -158,12 +179,24 @@ class WebGuard
         return false;
     }
 
-    // Check if an IP address matches any pattern in a given list (allowlist or blocklist)
+    /**
+     * Check if an IP address matches any pattern in a given list (allowlist or blocklist).
+     *
+     * @param string $ip The IP address to check.
+     * @param array $list The list of patterns to match against.
+     * @return bool True if the IP matches any pattern, false otherwise.
+     */
     protected function ipMatchList(string $ip, array $list): bool {
+        
         return ! empty($list) && IpUtils::checkIp($ip, $list);
     }
 
-    // Check if the request hits a configured trap route
+    /**
+     * Check if the request hits a configured trap route.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @return bool True if the request hits a trap route, false otherwise.
+     */
     protected function hitsTrapRoute(Request $request): bool {
 
         if(!config('webguard.trap_routes.enabled', true)){
@@ -171,8 +204,17 @@ class WebGuard
         }
 
         $path = ltrim($request->path(), '/');
-        foreach(config('webguard.trap_routes.paths', []) as $pattern){
+
+        $config = config('webguard.trap_routes.paths', []);
+        $trap_routes = is_string($config) ? array_map('trim', explode(',', $config)) : $config;
+
+        foreach($trap_routes as $pattern){
             if(Str::is($pattern, $path)){
+                $banMinutes = config('webguard.trap_routes.ban_minutes', 1440);
+                
+                $this->store->banIp($request->ip(), $banMinutes);
+                $this->logEvent($request, 'trap_route_hit', "Auto-banned for {$banMinutes}m");
+
                 return true;
             }
         }
@@ -180,7 +222,11 @@ class WebGuard
         return false;
     }
 
-    // Track global requests-per-minute and activate Panic Shield if a spike is detected
+    /**
+     * Track global requests-per-minute and activate Panic Shield if a spike is detected.
+     *
+     * @return void
+     */
     protected function trackGlobalTrafficAndDetectSpike(): void {
 
         if(!config('webguard.panic_shield.enabled', true)){ return; }
@@ -189,13 +235,18 @@ class WebGuard
         $currentRpm = $this->store->incrementRpm('webguard:rpm:' . $now->format('YmdHi'));
         $threshold = config('webguard.panic_shield.spike_rpm_threshold', 2000);
 
-        if($currentRpm > $threshold && ! $this->store->isPanicActive()){
+        if($currentRpm >= $threshold && ! $this->store->isPanicActive()){
             $this->store->activatePanic(config('webguard.panic_shield.duration_minutes', 10));
             Log::channel(config('webguard.log_config.channel', 'webguard'))->alert("Panic Shield activated! Global RPM reached {$currentRpm}.");
         }
     }
 
-    // Check if the request has a valid trust cookie set by the JS challenge
+    /**
+     * Check if the request has a valid trust cookie set by the JS challenge.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @return bool True if the request has a valid token, false otherwise.
+     */
     protected function hasValidToken(Request $request): bool {
 
         $expected = hash_hmac('sha256', $request->ip().'|'.$request->userAgent(), config('app.key'));
@@ -213,7 +264,12 @@ class WebGuard
         return false;
     }
 
-    // Basic heuristic to determine if the request looks like it comes from a real browser
+    /**
+     * Basic heuristic to determine if the request looks like it comes from a real browser.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @return bool True if the request looks like it comes from a real browser, false otherwise.
+     */
     protected function looksLikeRealBrowser(Request $request): bool {
 
         $ua = trim((string) $request->userAgent());
@@ -221,7 +277,8 @@ class WebGuard
             return false;
         }
 
-        $blockedAgents = config('webguard.bot_protection.blocked_agents', []);
+        $config = config('webguard.bot_protection.blocked_agents', []);
+        $blockedAgents = is_string($config) ? array_map('trim', explode(',', $config)) : $config;
 
         $normalizedUa = strtolower($ua);
 
@@ -231,15 +288,54 @@ class WebGuard
             }
         }
 
-        return $request->hasHeader('Accept') && $request->hasHeader('Accept-Language');
+        if(config('webguard.bot_protection.accept_language', false) == true){
+            return $request->hasHeader('Accept') && $request->hasHeader('Accept-Language');
+        }
+        
+        return $request->hasHeader('Accept');
     }
 
-    // Serve a simple JavaScript challenge page to verify the client is a real browser
+    /**
+     * Serve a simple JavaScript challenge page to verify the client is a real browser.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @return Response The rendered response.
+     */
     protected function serveJsChallenge(Request $request){
-        return $this->renderPages('verify-connection', 202, ['status' => 202]);
+
+        $challenge_id = Str::random(64);
+
+        $duration = (int)config('webguard.panic_shield.js_challenge.duration_seconds', 30);
+
+        $this->store->store()->put(
+            'webguard:challenge:' . hash('sha256', $challenge_id),
+            [
+                'started_at' => now()->timestamp,
+                'ip' => $request->ip(),
+                'user_agent' => hash('sha256', (string) $request->userAgent()),
+            ],
+            now()->addMinutes(10)
+        );
+
+        return $this->renderPages(
+            'verify-connection',
+            202,
+            [
+                'status' => 202,
+                'challenge_id' => $challenge_id,
+                'duration' => $duration,
+            ]
+        );
     }
 
-    // Enforce rate limiting based on user ID for authenticated users or IP for guests
+    /**
+     * Enforce rate limiting based on user ID for authenticated users or IP for guests.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @param mixed $user The authenticated user or null.
+     * @param string $ip The client's IP address.
+     * @return bool True if the rate limit is exceeded, false otherwise.
+     */
     protected function enforceRateLimit(Request $request, mixed $user, string $ip) : bool {
 
         $isPanic = $this->store->isPanicActive();
@@ -270,7 +366,13 @@ class WebGuard
         return false;
     }
 
-    // Detect if the request is a honeypot trap
+    /**
+     * Detect if the request is a honeypot trap.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @param string $ip The client's IP address.
+     * @return bool True if the request is a honeypot trap, false otherwise.
+     */
     protected function detectHoneypot(Request $request, string $ip): bool {
         
         if(config('webguard.honeypot.enabled', false) == true){
@@ -287,16 +389,24 @@ class WebGuard
         return false;
     }
 
-    // Sanitize request input and continue processing
+    /**
+     * Sanitize request input and continue processing.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @param Closure $next The next middleware in the chain.
+     * @return Response The rendered response.
+     */
     protected function sanitizeAndContinue(Request $request, Closure $next): Response {
 
         if(config('webguard.sanitize.enabled') == true){
 
-            $except = config('webguard.sanitize.except_fields', []);
+            $config = config('webguard.sanitize.except_fields', []);
+            $except = is_string($config) ? array_map('trim', explode(',', $config)) : $config;
+
             $input = $request->all();
 
             array_walk_recursive($input, function (&$value, $key) use ($except){
-                if(! is_string($value) || in_array($key, $except, true)){ return; }
+                if(!is_string($value) || in_array($key, $except, true)){ return; }
                 if(config('webguard.sanitize.strip_null_bytes', true)){ $value = str_replace("\0", '', $value); }
                 if(config('webguard.sanitize.trim_strings', true)){ $value = trim($value); }
                 if(config('webguard.sanitize.strip_tags', false)){ $value = strip_tags($value); }
@@ -308,7 +418,14 @@ class WebGuard
         return $next($request);
     }
 
-    // Log security events for monitoring and auditing
+    /**
+     * Log security events for monitoring and auditing.
+     *
+     * @param Request $request The incoming HTTP request.
+     * @param string $reason The reason for the event.
+     * @param string $message The event message.
+     * @return void
+     */
     protected function logEvent(Request $request, string $reason, string $message): void {
 
         Log::channel(config('webguard.log_config.channel', 'webguard'))->warning($message, [
@@ -320,7 +437,14 @@ class WebGuard
         ]);
     }
 
-    // Render security pages for error handling
+    /**
+     * Render security pages for error handling.
+     *
+     * @param string $page The name of the page to render.
+     * @param int $status The HTTP status code.
+     * @param array $data The data to pass to the view.
+     * @return Response The rendered response.
+     */
     protected function renderPages(string $page, int $status, array $data = []): Response {
         
         try{
