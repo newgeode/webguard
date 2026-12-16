@@ -1,0 +1,46 @@
+{
+    "name": "newgeode/webguard",
+    "description": "A configurable Laravel security middleware package providing IP filtering, rate limiting, bot protection, honeypot detection, JavaScript challenges, Cloudflare integration, and automated threat mitigation.",
+    "version": "1.0.0",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "laravel",
+        "php",
+        "security",
+        "middleware",
+        "rate-limiting",
+        "bot-protection",
+        "cloudflare",
+        "ddos-protection",
+        "honeypot",
+        "recaptcha",
+        "web-security",
+        "laravel-package"
+    ],
+    "authors": [
+        {
+            "name": "New Geode"
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "illuminate/support": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/http": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/cache": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/database": "^10.0|^11.0|^12.0|^13.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "NewGeode\\WebGuard\\": "src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "NewGeode\\WebGuard\\WebGuardServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable"
+}
